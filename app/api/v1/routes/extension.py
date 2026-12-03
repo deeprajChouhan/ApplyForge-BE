@@ -2,8 +2,8 @@
 ApplyForge Job Clipper — browser extension API.
 
   GET  /extension/status              -> connection + promo state
-  POST /extension/jobs/score-preview  -> Priority Score without saving
-  POST /extension/jobs/save           -> save a scored job into the pipeline
+  POST /extension/jobs/score-preview  -> Priority Score without saving      (needs job_clipper)
+  POST /extension/jobs/save           -> save a scored job into the pipeline (needs job_clipper)
   POST /extension/events              -> record an extension product event
   POST /extension/promo/dismiss       -> dismiss the in-app extension promo
   GET  /extension/settings            -> Job Hunting preferences for the extension
@@ -17,7 +17,7 @@ import os
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_feature
 from app.db.session import get_db
 from app.models.models import User
 from app.schemas.extension import (
@@ -33,7 +33,7 @@ from app.schemas.extension import (
 )
 from app.services.analytics.service import ProductEventService
 from app.services.applications.service import ApplicationService
-from app.models.enums import ApplicationStatus
+from app.models.enums import ApplicationStatus, FeatureFlag
 from app.services.extension.service import (
     ExtensionService,
     frontend_base_url,
@@ -50,6 +50,11 @@ from app.services.scoring.service import (
 )
 
 router = APIRouter(prefix="/extension", tags=["extension"])
+
+# Scoring and saving jobs from job sites is the `job_clipper` feature. Status,
+# settings and events stay open so the extension can show a "locked" state
+# instead of breaking when the flag is off.
+_need_clipper = Depends(require_feature(FeatureFlag.job_clipper))
 
 # Allow-list of extension funnel events we accept from the client.
 _ALLOWED_EVENTS = {
@@ -83,7 +88,7 @@ def extension_status(
     )
 
 
-@router.post("/jobs/score-preview", response_model=ExtensionScorePreviewOut)
+@router.post("/jobs/score-preview", response_model=ExtensionScorePreviewOut, dependencies=[_need_clipper])
 def score_preview(
     payload: ScorePreviewIn,
     request: Request,
@@ -176,7 +181,7 @@ def score_preview(
     )
 
 
-@router.post("/jobs/save", response_model=SaveJobOut)
+@router.post("/jobs/save", response_model=SaveJobOut, dependencies=[_need_clipper])
 def save_job(
     payload: SaveJobIn,
     request: Request,

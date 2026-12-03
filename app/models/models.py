@@ -22,9 +22,9 @@ PLAN_DAILY_TOKEN_LIMITS: dict[str, int] = {
 
 # Features automatically granted per plan on registration
 PLAN_DEFAULT_FEATURES: dict[str, list] = {
-    PlanTier.free: [FeatureFlag.jd_analyze, FeatureFlag.applications, FeatureFlag.resume, FeatureFlag.package_generation],
-    PlanTier.pro: [FeatureFlag.jd_analyze, FeatureFlag.applications, FeatureFlag.kanban, FeatureFlag.resume, FeatureFlag.chat, FeatureFlag.multi_resume, FeatureFlag.job_crawler, FeatureFlag.job_discovery, FeatureFlag.interview_practice, FeatureFlag.package_generation],
-    PlanTier.enterprise: [FeatureFlag.jd_analyze, FeatureFlag.applications, FeatureFlag.kanban, FeatureFlag.resume, FeatureFlag.chat, FeatureFlag.multi_resume, FeatureFlag.job_crawler, FeatureFlag.job_discovery, FeatureFlag.interview_practice, FeatureFlag.package_generation],
+    PlanTier.free: [FeatureFlag.jd_analyze, FeatureFlag.applications, FeatureFlag.resume, FeatureFlag.package_generation, FeatureFlag.job_clipper],
+    PlanTier.pro: [FeatureFlag.jd_analyze, FeatureFlag.applications, FeatureFlag.kanban, FeatureFlag.resume, FeatureFlag.chat, FeatureFlag.multi_resume, FeatureFlag.job_crawler, FeatureFlag.job_discovery, FeatureFlag.interview_practice, FeatureFlag.package_generation, FeatureFlag.job_clipper, FeatureFlag.linkedin_optimizer],
+    PlanTier.enterprise: [FeatureFlag.jd_analyze, FeatureFlag.applications, FeatureFlag.kanban, FeatureFlag.resume, FeatureFlag.chat, FeatureFlag.multi_resume, FeatureFlag.job_crawler, FeatureFlag.job_discovery, FeatureFlag.interview_practice, FeatureFlag.package_generation, FeatureFlag.job_clipper, FeatureFlag.linkedin_optimizer],
 }
 
 # Monthly application-package generation limits per plan (-1 = unlimited)
@@ -82,6 +82,10 @@ class UserProfile(Base, TimestampMixin):
     preferred_locations: Mapped[str | None] = mapped_column(Text)  # JSON list[str]
     salary_expectation: Mapped[str | None] = mapped_column(String(100))
     deal_breakers: Mapped[str | None] = mapped_column(Text)  # JSON list[str]
+    # Canonical https://www.linkedin.com/in/<slug> of the user's OWN profile.
+    # Set from the resume or the first confirmed profile review; the LinkedIn
+    # Profile Optimizer refuses to review any other /in/ page (migration 0045).
+    linkedin_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Resume presentation preferences (Phase: resume templates)
     default_resume_template_id: Mapped[int | None] = mapped_column(
         ForeignKey("resume_templates.id", ondelete="SET NULL"), nullable=True, index=True

@@ -1,4 +1,5 @@
 from app.models.models import *  # noqa
+from app.models.linkedin_profile import LinkedInProfileAudit, LinkedInProfileSnapshot  # noqa
 from app.models.evaluation_models import LLMUsageLog, ApplicationEvaluation  # noqa
 from app.models.company import Company  # noqa
 from app.models.job import Job  # noqa

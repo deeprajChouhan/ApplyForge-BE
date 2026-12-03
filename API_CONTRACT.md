@@ -861,6 +861,118 @@ Body `{title, company, location, description, source_url, source_site, priority_
 ### `POST /extension/events` · `POST /extension/promo/dismiss`
 Unchanged.
 
+### Feature flags *(2026-12-03)*
+`POST /extension/jobs/score-preview` and `POST /extension/jobs/save` now require the **`job_clipper`** feature.
+Without it they return `403 {"detail": {"error": "feature_not_enabled", "feature": "job_clipper", ...}}`.
+`/extension/status`, `/extension/settings` and `/extension/events` stay open so the extension can show a locked state.
+`job_clipper` is a default on every plan, and migration 0045 grants it once to every existing user.
+`GET /auth/me` → `features` is how the extension knows what to show.
+
+## LINKEDIN PROFILE OPTIMIZER *(new 2026-12-03)*
+
+Reviews the user's **own** LinkedIn profile against their resume and saved jobs. Every endpoint needs the
+**`linkedin_optimizer`** feature (Pro / Enterprise default) → otherwise `403 feature_not_enabled`. Every query is
+filtered by `user_id`. The review is deterministic (no LLM, no tokens). Only `/rewrites` calls the LLM; that spend
+is metered under `feature = linkedin_optimizer`. ApplyForge never writes to LinkedIn: the user copies suggestions.
+
+**Own-profile rule.** The expected profile is `user_profiles.linkedin_url`, else the LinkedIn URL on the parsed resume.
+- Different `/in/<slug>` → `409 {"detail": {"error": "not_own_profile", "message", "expected_url"}}`.
+- Nothing known yet → the extension must send `is_owner_view: true` (the page showed "Edit intro" or another
+  owner-only control). The slug is then saved as the user's own and later reviews of any other page get `409`.
+- No `/in/` URL from the extension → `422 {"detail": {"error": "not_a_profile"}}`.
+
+### `POST /linkedin-profile/audit`
+Body (what the extension scrapes; all optional except `linkedin_url`):
+```json
+{
+  "linkedin_url": "https://www.linkedin.com/in/priya-shah/",
+  "full_name": "Priya Shah", "headline": "Software Engineer at Ledgerly", "location": "London",
+  "about": "…",
+  "experiences": [{"title": "Software Engineer", "company": "Ledgerly", "start_date": "Mar 2022",
+                   "end_date": "Present", "location": null, "description": "…"}],
+  "education": [{"school": "UCL", "degree": "MSc", "field": "Computer Science", "start_date": "2018", "end_date": "2019"}],
+  "certifications": [{"name": "AWS Solutions Architect", "issuer": "Amazon"}],
+  "skills": ["Python", "PostgreSQL"],
+  "has_photo": true, "has_banner": false, "has_custom_url": null, "open_to_work": false,
+  "is_owner_view": true
+}
+```
+Caps: 40 roles, 15 schools, 30 certifications, 100 skills, About 8,000 chars. Dates accept `Mar 2022`, `2022-03`,
+`03/2022`, `2022`, `Present`. Response: **`LinkedInAudit`**:
+```json
+{
+  "id": 12, "created_at": "…", "source": "extension", "linkedin_url": "https://www.linkedin.com/in/priya-shah",
+  "score": 58, "tier": "Good", "previous_score": 41, "scorer_version": "2026-12-03.1", "jobs_considered": 14,
+  "breakdown": [
+    {"key": "completeness", "label": "Profile complete", "points": 14, "max": 15, "detail": "Missing: banner", "neutral": false},
+    {"key": "headline", "label": "Headline", "points": 6, "max": 15, "detail": "…", "neutral": false},
+    {"key": "about", …}, {"key": "quantified_results", …}, {"key": "skills_match", …}, {"key": "resume_consistency", …}
+  ],
+  "consistency": [
+    {"kind": "start_date_mismatch", "severity": "medium", "field": "start_date", "company": "Ledgerly Ltd",
+     "linkedin": "Mar 2022", "resume": "Jan 2022", "message": "Start date at Ledgerly Ltd"}
+  ],
+  "gaps": {
+    "jobs_considered": 14,
+    "terms": [{"term": "Kafka", "jobs": 8, "weight": 20, "status": "add", "on_profile": false,
+               "evidence": {"ref": "E2.1", "label": "Backend Engineer @ Parcelhub · bullet 1", "quote": "…"}}],
+    "add": [ … status "add" … ], "unsupported_gaps": [ … status "unsupported_gap", evidence null … ],
+    "covered": [ … ]
+  },
+  "profile": { …normalised snapshot (+ "parse_confidence" for PDF imports)… },
+  "resume": {"id": 3, "parse_confidence": 0.9},
+  "rewrites_status": "none", "rewrites": null, "rewrites_at": null,
+  "warnings": ["Upload a resume to check consistency and get grounded rewrites."]
+}
+```
+- `breakdown` signals and max points: completeness 15, headline 15, about 15, quantified_results 20,
+  skills_match 20, resume_consistency 15 (sum 100). `neutral: true` = a fallback was used (no saved jobs / no resume).
+- `tier`: `Strong` ≥ 75, `Good` ≥ 50, else `Low`.
+- `consistency[].kind`: `title_mismatch | start_date_mismatch | end_date_mismatch | missing_on_linkedin | missing_on_resume`;
+  `severity`: `medium | low`. `field`: `title | start_date | end_date | experience | education`.
+- `gaps.terms[].status`: `covered` (on LinkedIn) · `add` (resume backs it up, LinkedIn doesn't show it) ·
+  `unsupported_gap` (no resume evidence — UI shows "don't claim yet"; never written into rewrites).
+  Only terms the resume backs up count toward the score.
+
+### `POST /linkedin-profile/audit/pdf`
+`multipart/form-data` with `file` = LinkedIn "More → Save to PDF" export (`.pdf`, ≤ 5 MB). Parsed in memory with the
+resume parser; **not** stored as a resume or indexed. Same response with `source: "pdf"`; photo/banner/Open to Work
+are unknown (`null`) and score neutrally. `profile.parse_confidence` < 0.5 adds a warning.
+`400` not a PDF · `413` too large · `422` unreadable · `409` URL in the PDF is not the user's.
+
+### `GET /linkedin-profile/audits?limit=20`
+`[{id, created_at, source, score, tier, rewrites_status}]`, newest first (max 100).
+
+### `GET /linkedin-profile/audits/latest` → `LinkedInAudit | null`
+### `GET /linkedin-profile/audits/{id}` → `LinkedInAudit` (`404` if not the user's)
+
+### `POST /linkedin-profile/audits/{id}/rewrites`
+Body optional: `{"force": false}`. Returns the `LinkedInAudit` with `rewrites_status: "ready"` (or `"failed"` when the
+model was unavailable: deterministic headline + skills only) and:
+```json
+"rewrites": {
+  "version": 1, "ai_used": true, "generated_at": "…", "llm_calls": 1,
+  "headline": {"current": "…", "limit": 220, "options": [
+    {"text": "…", "chars": 84, "refs": [{"ref": "E1", "label": "Senior Backend Engineer @ Ledgerly"}], "fallback": false}]},
+  "about": {"current": "…", "limit": 2600, "options": [{"text": "…", "chars": 612, "refs": […]}]},
+  "experiences": [{"index": 0, "title": "…", "company": "…", "current": "…", "resume_ref": "E1",
+                   "bullets": [{"text": "…", "chars": 70, "refs": […]}], "text": "• …\n• …", "chars": 180,
+                   "limit": 2000, "note": null}],
+  "skills": {"limit": 5, "suggested": [{"name": "Kafka", "why": "Asked for by 8 saved jobs"}]},
+  "unsupported_gaps": ["Kubernetes"],
+  "check": {"passed": true, "flags": [ {claim, claim_type, reason, confidence, context} ],
+            "warnings": [{"kind": "invented_number|unsupported_skill|uncited|too_long|ai_unavailable", "where", "detail"}]},
+  "grounding": {"resume_id": 3, "parse_confidence": 0.9, "snippets": 4}
+}
+```
+Cached: a second call returns the stored rewrites unless `force: true`. `422` if the user has no resume.
+`429` when the AI allowance is used up. Roles on LinkedIn that aren't on the resume get `note` and no bullets.
+Refs: `E1.2` = resume experience 1 bullet 2, `HEADLINE | SUMMARY | SKILLS | CERTIFICATIONS`, `K1…` = knowledge-base snippet.
+
+### `GET /linkedin-profile/owner` · `PUT /linkedin-profile/owner`
+`{"linkedin_url": "https://www.linkedin.com/in/priya-shah" | null}`. `PUT` accepts any `linkedin.com/in/<slug>` form
+(or `null` to clear) and stores the canonical URL. `422` if it isn't a profile link.
+
 ## Common Error Responses
 
 - `400` Bad Request (validation/business rule)

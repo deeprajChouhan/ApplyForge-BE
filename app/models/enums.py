@@ -61,6 +61,8 @@ class FeatureFlag(str, enum.Enum):
     job_discovery = "job_discovery"     # Curated job discovery feed (pro+)
     interview_practice = "interview_practice"  # AI mock interview practice (pro+)
     package_generation = "package_generation"  # One-click application package (all plans, free=limited)
+    job_clipper = "job_clipper"         # Browser extension: score + save jobs on job sites (all plans)
+    linkedin_optimizer = "linkedin_optimizer"  # LinkedIn Profile Optimizer: audit + grounded rewrites (pro+)
 
 
 class SupportTicketStatus(str, enum.Enum):

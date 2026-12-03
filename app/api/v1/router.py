@@ -19,6 +19,7 @@ from app.api.v1.routes import resume_templates
 from app.api.v1.routes import email as email_routes
 from app.api.v1.routes import email_admin
 from app.api.v1.routes import admin_auto_apply
+from app.api.v1.routes import linkedin_profile
 from app.recruiter.api.router import recruiter_router
 
 api_router = APIRouter()
@@ -43,6 +44,7 @@ api_router.include_router(usage_routes.router)
 api_router.include_router(analytics.router)
 api_router.include_router(support.router)
 api_router.include_router(extension.router)
+api_router.include_router(linkedin_profile.router)
 api_router.include_router(provisioning.router)
 api_router.include_router(answers.router)
 api_router.include_router(kits.router)

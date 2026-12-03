@@ -95,6 +95,7 @@ _FEATURE_BY_PREFIX: dict[str, FeatureFlag] = {
     "extension": FeatureFlag.jd_analyze,
     "ephemeral": FeatureFlag.jd_analyze,
     "documents": FeatureFlag.jd_analyze,
+    "linkedin-profile": FeatureFlag.linkedin_optimizer,
 }
 
 
