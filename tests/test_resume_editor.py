@@ -236,3 +236,39 @@ def test_ai_edit_route_is_scoped_and_saves_nothing(client, monkeypatch):
                        json={"section": "experience", "index": 7}).status_code == 404
     assert client.post(f"{API}/{pid}/ai-edit", headers=headers,
                        json={"section": "summary", "application_id": 99999}).status_code == 404
+
+
+# ── regressions: refs in odd formats, no question loop, double bullets ─────
+
+def test_refs_in_any_format_and_content_grounding():
+    from app.services.resume_editor.editor import _refs, grounded_by_content
+    assert _refs("E2.1, E2") == ["E2.1", "E2"]
+    assert _refs([{"ref": "e2.1"}, "[A1]"]) == ["E2.1", "A1"]
+    rd = dict(RD, work_experience=RD["work_experience"] + [
+        {"company": "Seven Islands Shipping", "role": "Software Engineer", "start_date": "2023-02", "end_date": "2023-08",
+         "description": "• Redesigned web and mobile workflows for freight operations, enhancing process automation through Python tooling"}])
+    llm = ScriptedLLM({"bullets": [
+        "Redesigned web and mobile workflows for freight operations using Python tooling",          # plain string, grounded
+        {"text": "Automated freight process workflows with Python tooling", "refs": "E2.1"},         # string ref
+        {"text": "Led a blockchain migration for global shipping partners", "refs": []},             # ungrounded
+    ]})
+    out = ResumeSectionEditor(llm).run(rd, "", EditRequest(section="experience", index=1, presets=["densify"]))
+    assert out["status"] == "proposal", out
+    texts = [b["text"] for b in out["after"]["bullets"]]
+    assert len(texts) == 2 and not any("blockchain" in t for t in texts)
+    assert grounded_by_content("Led a blockchain migration for partners", "freight python") is False
+
+
+def test_does_not_ask_the_same_question_twice():
+    q = "What did you do on Full-Stack Engineer at Fireblaze? (features, tools, who used it, results)"
+    llm = ScriptedLLM({"bullets": [{"text": "Scaled to 9 million users", "refs": ["E1"]}]})
+    out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(
+        section="experience", index=0, answers=[{"id": "more", "question": q, "answer": "Built LMS features"}]))
+    assert out["status"] == "error" and out["warnings"][0]["kind"] == "invented_number"
+
+
+def test_double_bullets_are_stripped():
+    from app.services.export.resume_exporter import _bullets
+    from app.services.resume_tailoring.terms import split_bullets
+    assert split_bullets("• • Redesigned workflows") == ["Redesigned workflows"]
+    assert _bullets("• Redesigned web workflows. Improved reporting.") == ["Redesigned web workflows.", "Improved reporting."]

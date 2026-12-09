@@ -133,7 +133,7 @@ def _sort_key(item: dict) -> date:
     return _parse_date(item.get("start_date")) or date.min
 
 
-_BULLET_PREFIX = re.compile(r"^[•*\-–]\s*")
+_BULLET_PREFIX = re.compile(r"^(?:[•*\-–▪●]\s*)+")
 
 
 def _bullets(description: str | None, max_bullets: int = 5) -> list[str]:
@@ -144,7 +144,7 @@ def _bullets(description: str | None, max_bullets: int = 5) -> list[str]:
     lines = [l for l in lines if l]
     if len(lines) > 1:
         return lines[:max_bullets]
-    parts = [p.strip() for p in re.split(r"(?<=\.\s)", description) if p.strip()]
+    parts = [_BULLET_PREFIX.sub("", p.strip()) for p in re.split(r"(?<=\.\s)", lines[0] if lines else "") if p.strip()]
     return parts[:max_bullets]
 
 

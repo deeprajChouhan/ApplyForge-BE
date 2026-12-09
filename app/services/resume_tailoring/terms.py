@@ -83,7 +83,8 @@ def split_bullets(description: str | None) -> list[str]:
     lines = re.split(r"\n+|(?:^|\s)[•▪●◦‣∙]\s+", raw)
     out = []
     for ln in lines:
-        ln = re.sub(r"^\s*(?:[-*•▪●◦‣∙]|\d+[.)])\s+", "", ln).strip()
+        ln = re.sub(r"^\s*(?:[-*•▪●◦‣∙]\s*)+", "", ln)          # "• • text" -> "text"
+        ln = re.sub(r"^\s*\d+[.)]\s+", "", ln).strip()
         if ln:
             out.append(ln)
     return out

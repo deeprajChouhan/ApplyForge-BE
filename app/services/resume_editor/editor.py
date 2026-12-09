@@ -76,6 +76,8 @@ SYSTEM = (
     "candidate can answer in one line each instead (e.g. \"About how many businesses used Surfyn?\").\n"
     "  • If you can write part of it truthfully, write that part AND add questions for the rest.\n\n"
     f"{XYZ_BULLET_RULES}\n"
+    "refs is ALWAYS a JSON array of strings, e.g. [\"E2.1\", \"A1\"]. Cite the line(s) of the item you are rewriting, "
+    "[RAW] for facts from the raw text, or [A1]… for the candidate's answers.\n"
     "Return ONLY one JSON object:\n"
     '  experience / project: {"bullets": [{"text": "...", "refs": ["E1.1"]}], '
     '"technologies": "comma list (projects only) or null", "questions": [{"question": "...", "why": "..."}], '
@@ -142,10 +144,32 @@ def _on(text: str, term: str) -> bool:
     return bool(text) and (has_term(text, term) or find_alias(text, term) is not None)
 
 
+_REF_RE = re.compile(r"\b(E\d+(?:\.\d+)?|P\d+(?:\.\d+)?|A\d+|K\d+|RAW|SUMMARY|SKILLS|HEADLINE|NEW)\b", re.IGNORECASE)
+_STOP = frozenset("""a an and the of for to in on with by at from into via using use used as is are was were be been
+that this these those it its their our your my we they them he she which who what when where how all any each more most
+other some such than then very also just only over under across within while new built build""".split())
+
+
 def _refs(v: Any) -> list[str]:
-    if not isinstance(v, list):
-        return []
-    return [str(x).strip().upper().strip("[]") for x in v if isinstance(x, (str, int)) and str(x).strip()]
+    """Refs however the model wrote them: ["E2.1"], "E2.1, E2", [{"ref": "E2.1"}], "[E2.1]"."""
+    if isinstance(v, dict):
+        v = v.get("ref") or v.get("refs") or ""
+    if isinstance(v, list):
+        v = " ".join(str(x.get("ref", "") if isinstance(x, dict) else x) for x in v)
+    return [m.upper() for m in _REF_RE.findall(str(v or ""))]
+
+
+def _content_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9+#.]+", norm(text)) if len(w) > 3 and w not in _STOP]
+
+
+def grounded_by_content(text: str, corpus: str, threshold: float = 0.6) -> bool:
+    """A line with no usable refs is kept only if most of its content words are already in the evidence."""
+    words = _content_words(text)
+    if len(words) < 3:
+        return False
+    have = set(_content_words(corpus))
+    return sum(1 for w in words if w in have or w.rstrip("s") in have) / len(words) >= threshold
 
 
 def _questions(raw: Any, limit: int = MAX_QUESTIONS) -> list[dict]:
@@ -287,17 +311,23 @@ class ResumeSectionEditor:
                 return None
             cited = [r for r in _refs(refs) if r in valid]
             if not cited:
-                warnings.append({"kind": "uncited", "detail": f"Dropped a {where} with no source on your resume: “{t[:90]}”"})
-                return None
+                # The model often forgets refs. Keep the line only if its content is
+                # already in the evidence; the number and skill checks below still apply.
+                if grounded_by_content(t, corpus):
+                    cited = [ref if ref in valid else "RAW"]
+                else:
+                    warnings.append({"kind": "uncited",
+                                     "detail": f"Left out a {where} that isn't backed by your resume or answers: “{t[:90]}”"})
+                    return None
             bad = unsupported_numbers(t, corpus)
             if bad:
                 warnings.append({"kind": "invented_number",
-                                 "detail": f"Dropped a {where} with numbers you haven't given us ({', '.join(bad)}): “{t[:90]}”"})
+                                 "detail": f"Left out a {where} with numbers you haven't given us ({', '.join(bad)}): “{t[:90]}”"})
                 return None
             claimed = [f for f in forbid if _on(t, f)]
             if claimed:
                 warnings.append({"kind": "unsupported_skill",
-                                 "detail": f"Dropped a {where} claiming {', '.join(claimed)}, which your resume doesn't show"})
+                                 "detail": f"Left out a {where} claiming {', '.join(claimed)}, which your resume doesn't show"})
                 return None
             if len(t) > limit:
                 warnings.append({"kind": "too_long", "detail": f"Dropped a {where} over {limit} characters"})
@@ -329,10 +359,22 @@ class ResumeSectionEditor:
                         warnings.append({"kind": "unsupported_skill", "detail": f"Left out {t}: not mentioned on your resume or in your answers"})
                 tech = ", ".join(dict.fromkeys(ok_tech)) or current.get("technologies") or ""
             if not kept:
-                return {"status": "questions",
-                        "message": "We couldn't write this truthfully from your resume. Answer these and we'll try again.",
-                        "questions": asked or [{"id": "more", "question": f"What did you do on {label}? (features, tools, who used it, results)",
-                                                "why": "We only write what's on your resume or in your answers."}],
+                logger.info("resume_editor_all_dropped", section=req.section,
+                            kinds=sorted({w["kind"] for w in warnings}), answered=len(answered))
+                already_asked = {norm(_s(a.get("question"))) for a in req.answers}
+                fresh = [q for q in asked if norm(q["question"]) not in already_asked]
+                fallback = {"id": "more", "question": f"What did you do on {label}? (features, tools, who used it, results)",
+                            "why": "We only write what's on your resume or in your answers."}
+                if not fresh and norm(fallback["question"]) not in already_asked:
+                    fresh = [fallback]
+                if fresh:
+                    return {"status": "questions",
+                            "message": "We couldn't back up a rewrite with your resume yet. Answer this and we'll try again.",
+                            "questions": fresh, "warnings": warnings}
+                # Already answered and still nothing passes: say why instead of asking again.
+                return {"status": "error",
+                        "message": "Nothing we wrote could be backed by your resume and answers, so we didn't change it. "
+                                   "Try fewer lines, or edit it by hand below.",
                         "warnings": warnings}
             result["after"] = {"bullets": kept, **({"technologies": tech} if req.section == "project" else {})}
             result["fields"] = {"description": "\n".join(f"• {b['text']}" for b in kept),
@@ -355,9 +397,11 @@ class ResumeSectionEditor:
             limit = HEADLINE_MAX if req.section == "header" else SUMMARY_MAX
             c = check(draft.get("text"), draft.get("refs"), "headline" if req.section == "header" else "summary", limit)
             if not c:
-                return {"status": "questions" if asked else "error",
-                        "message": "We couldn't write this truthfully from your resume." + (" Answer these and we'll try again." if asked else " Try a different instruction."),
-                        "questions": asked, "warnings": warnings}
+                already_asked = {norm(_s(a.get("question"))) for a in req.answers}
+                fresh = [q for q in asked if norm(q["question"]) not in already_asked]
+                return {"status": "questions" if fresh else "error",
+                        "message": "We couldn't write this truthfully from your resume." + (" Answer these and we'll try again." if fresh else " Try a different instruction, or edit it by hand."),
+                        "questions": fresh, "warnings": warnings}
             result["after"] = {"text": c["text"], "refs": c["refs"]}
             result["fields"] = {"headline" if req.section == "header" else "summary": c["text"]}
             kept_text = c["text"]
