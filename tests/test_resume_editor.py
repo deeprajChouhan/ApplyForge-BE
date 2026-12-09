@@ -70,42 +70,41 @@ def test_apply_edit_update_add_remove_and_never_mutates():
 
 # ── AI editor ───────────────────────────────────────────────────────────────
 
-def test_densify_keeps_grounded_lines_and_drops_invented_ones():
+def test_densify_always_writes_and_flags_what_to_confirm():
     llm = ScriptedLLM({
         "bullets": [
             {"text": "Built a platform for businesses to deploy AI chatbots with RAG pipelines", "refs": ["P1.1"]},
             {"text": "Ingested customer documents into RAG pipelines with BullMQ workers", "refs": ["RAW"]},
-            {"text": "Onboarded 40 businesses onto the platform", "refs": ["RAW"]},
-            {"text": "Grew revenue 300% in six months", "refs": ["P1"]},            # invented number
-            {"text": "Deployed on Kubernetes across 3 regions", "refs": ["P1"]},     # 3 invented + forbidden term
-            {"text": "Shipped a mobile app", "refs": []},                            # uncited
+            {"text": "Cut onboarding time by [X%] with self-serve document upload", "refs": []},   # placeholder
+            {"text": "Grew revenue 300% in six months", "refs": ["P1"]},                          # number not on resume
         ],
         "technologies": "Next.js, PostgreSQL, Redis, BullMQ, Terraform",
-        "note": "Expanded to 3 lines",
+        "note": "Expanded to 4 lines",
     })
     req = EditRequest(section="project", index=0, presets=["densify", "jd", "ats"], min_lines=2, max_lines=4,
                       job=JobContext(role="AI Engineer", backed=["RAG"], forbid=["Kubernetes"]))
     out = ResumeSectionEditor(llm).run(RD, RAW, req)
     assert out["status"] == "proposal", out
-    texts = [b["text"] for b in out["after"]["bullets"]]
-    assert len(texts) == 3 and not any("300%" in t or "Kubernetes" in t or "mobile" in t for t in texts)
-    kinds = {w["kind"] for w in out["warnings"]}
-    assert {"invented_number", "uncited"} <= kinds
-    assert "Terraform" not in out["fields"]["technologies"] and "BullMQ" in out["fields"]["technologies"]
+    lines = out["after"]["bullets"]
+    assert len(lines) == 4                                     # nothing dropped
+    assert [b["verified"] for b in lines] == [True, True, False, False]
+    assert lines[2]["checks"][0]["kind"] == "placeholder" and lines[3]["checks"][0]["kind"] == "number"
+    assert out["unverified_technologies"] == ["Terraform"] and out["to_review"] == 3
     assert out["fields"]["description"].startswith("• Built")
-    assert out["jd_terms_used"] == ["RAG"]
-    assert "[RAW]" in llm.prompts[0] and "DO NOT CLAIM (no evidence): Kubernetes" in llm.prompts[0]
+    assert "RAG" in out["jd_terms_used"]
+    assert "[RAW]" in llm.prompts[0] and "Kubernetes" in llm.prompts[0]
 
 
-def test_numbers_without_evidence_asks_first_without_calling_the_model():
-    llm = ScriptedLLM()
+def test_add_numbers_writes_placeholders_instead_of_asking():
+    llm = ScriptedLLM({"text": "Engineer building AI products used by [N businesses].", "refs": ["SUMMARY"]})
     out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(section="summary", presets=["numbers"]))
-    assert out["status"] == "questions" and llm.prompts == []
-    # With an answer, the model runs and may use the user's figure.
+    assert out["status"] == "proposal" and len(llm.prompts) == 1
+    assert out["after"]["verified"] is False and out["after"]["checks"][0]["kind"] == "placeholder"
+    # A figure the user gave counts as evidence.
     llm = ScriptedLLM({"text": "Engineer building AI products used by 40 businesses.", "refs": ["SUMMARY", "A1"]})
     out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(
         section="summary", presets=["numbers"], answers=[{"question": "Any figures?", "answer": "40 businesses use Surfyn"}]))
-    assert out["status"] == "proposal" and out["fields"]["summary"].endswith("40 businesses.")
+    assert out["status"] == "proposal" and out["after"]["verified"] is True
 
 
 def test_new_project_asks_then_writes_only_from_answers():
@@ -127,11 +126,11 @@ def test_facts_are_not_ai_editable_and_model_failure_is_graceful():
     assert ed.run(RD, RAW, EditRequest(section="experience", index=0))["status"] == "error"
 
 
-def test_all_lines_dropped_turns_into_questions():
+def test_unbacked_line_is_kept_for_the_user_to_confirm():
     llm = ScriptedLLM({"bullets": [{"text": "Led 50 engineers", "refs": ["E1"]}],
                        "questions": [{"question": "How big was the team?"}]})
     out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(section="experience", index=0, presets=["densify"]))
-    assert out["status"] == "questions" and out["questions"][0]["question"] == "How big was the team?"
+    assert out["status"] == "proposal" and out["after"]["bullets"][0]["checks"][0]["kind"] == "number"
 
 
 # ── skill advice ────────────────────────────────────────────────────────────
@@ -250,21 +249,21 @@ def test_refs_in_any_format_and_content_grounding():
     llm = ScriptedLLM({"bullets": [
         "Redesigned web and mobile workflows for freight operations using Python tooling",          # plain string, grounded
         {"text": "Automated freight process workflows with Python tooling", "refs": "E2.1"},         # string ref
-        {"text": "Led a blockchain migration for global shipping partners", "refs": []},             # ungrounded
+        {"text": "Led a blockchain migration for global shipping partners", "refs": []},             # new: confirm
     ]})
     out = ResumeSectionEditor(llm).run(rd, "", EditRequest(section="experience", index=1, presets=["densify"]))
     assert out["status"] == "proposal", out
-    texts = [b["text"] for b in out["after"]["bullets"]]
-    assert len(texts) == 2 and not any("blockchain" in t for t in texts)
+    lines = out["after"]["bullets"]
+    assert [b["verified"] for b in lines] == [True, True, False]
+    assert lines[2]["checks"][0]["kind"] == "new"
     assert grounded_by_content("Led a blockchain migration for partners", "freight python") is False
 
 
-def test_does_not_ask_the_same_question_twice():
-    q = "What did you do on Full-Stack Engineer at Fireblaze? (features, tools, who used it, results)"
-    llm = ScriptedLLM({"bullets": [{"text": "Scaled to 9 million users", "refs": ["E1"]}]})
-    out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(
-        section="experience", index=0, answers=[{"id": "more", "question": q, "answer": "Built LMS features"}]))
-    assert out["status"] == "error" and out["warnings"][0]["kind"] == "invented_number"
+def test_never_blocks_on_questions_once_details_exist():
+    llm = ScriptedLLM({"bullets": [{"text": "Scaled to 9 million users", "refs": ["E1"]}],
+                       "questions": [{"question": "How many users?"}]})
+    out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(section="experience", index=0))
+    assert out["status"] == "proposal" and out["follow_up_questions"] == []
 
 
 def test_double_bullets_are_stripped():

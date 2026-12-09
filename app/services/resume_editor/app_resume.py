@@ -61,6 +61,8 @@ def resume_data_to_dict(rd: Any) -> dict:
         "full_name": rd.full_name or None, "headline": rd.headline or None, "summary": rd.summary or None,
         "email": rd.email or None, "phone": rd.phone or None, "location": rd.location or None,
         "linkedin": rd.linkedin or None, "github": rd.website or None,
+        "linkedin_label": getattr(rd, "linkedin_label", "") or None,
+        "github_label": getattr(rd, "website_label", "") or None,
         "skills": [str(s.get("name")) for s in rd.skills if s.get("name")],
         "work_experience": [_clean_item(e, ("role", "company", "location", "start_date", "end_date", "description"))
                             for e in rd.experiences],

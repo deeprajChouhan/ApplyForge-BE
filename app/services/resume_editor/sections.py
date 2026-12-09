@@ -23,7 +23,8 @@ LIST_SECTIONS = ("experience", "project", "education", "certification")
 AI_SECTIONS = ("header", "summary", "experience", "project")
 
 FIELDS: dict[str, tuple[str, ...]] = {
-    "header": ("full_name", "headline", "email", "phone", "location", "linkedin", "github"),
+    "header": ("full_name", "headline", "email", "phone", "location",
+               "linkedin", "linkedin_label", "github", "github_label"),
     "summary": ("summary",),
     "experience": ("role", "company", "location", "start_date", "end_date", "description"),
     "project": ("name", "technologies", "description"),
@@ -38,6 +39,31 @@ MAX_ITEMS = 40
 
 class EditError(ValueError):
     """The edit can't be applied (unknown section, bad index, empty required field)."""
+
+
+import re as _re
+
+URL_FIELDS = ("linkedin", "github")
+_SCHEME = _re.compile(r"^[a-z][a-z0-9+.\-]*:", _re.IGNORECASE)
+_HREF = _re.compile(r"^https?://[^\s<>\"'`]+\.[^\s<>\"'`]+$", _re.IGNORECASE)
+
+
+def normalize_url(value: str | None) -> str | None:
+    """'linkedin.com/in/x' -> 'https://linkedin.com/in/x'. Only http(s) links are allowed."""
+    if not value:
+        return None
+    v = value.strip()
+    if _SCHEME.match(v) and not v.lower().startswith(("http://", "https://")):
+        raise EditError("Links must start with https:// (for example https://linkedin.com/in/your-name)")
+    if not v.lower().startswith(("http://", "https://")) and "." in v and " " not in v:
+        v = "https://" + v.lstrip("/")
+    return v
+
+
+def safe_href(value: str | None) -> str | None:
+    """The value as a clickable link, or None if it isn't a safe http(s) URL."""
+    v = (value or "").strip()
+    return v if _HREF.match(v) else None
 
 
 def list_key(rd: dict, section: str) -> str:
@@ -78,7 +104,12 @@ def _clean(field: str, value: Any) -> str | None:
 
 def clean_fields(section: str, fields: dict | None) -> dict:
     allowed = FIELDS.get(section, ())
-    return {k: _clean(k, v) for k, v in (fields or {}).items() if k in allowed}
+    out = {k: _clean(k, v) for k, v in (fields or {}).items() if k in allowed}
+    if section == "header":
+        for k in URL_FIELDS:
+            if k in out:
+                out[k] = normalize_url(out[k])
+    return out
 
 
 def get_item(rd: dict, section: str, index: int | None) -> dict:

@@ -129,6 +129,11 @@ def _fmt_range(start: Any, end: Any, open_ended: bool = True) -> str:
     return f"{s} – {e}"
 
 
+def _pretty_url(url: str) -> str:
+    """'https://www.linkedin.com/in/dee/' -> 'linkedin.com/in/dee'."""
+    return re.sub(r"^https?://(www\.)?", "", url.strip(), flags=re.IGNORECASE).rstrip("/")
+
+
 def _sort_key(item: dict) -> date:
     return _parse_date(item.get("start_date")) or date.min
 
@@ -233,7 +238,10 @@ class _ResumeData:
         self.email: str = _first(parsed.get("email"), user_email) or ""
         self.phone: str = _first(parsed.get("phone"), profile and profile.phone_number) or ""
         self.linkedin: str = _first(parsed.get("linkedin_url"), parsed.get("linkedin")) or ""
-        self.website: str = _first(parsed.get("website_url"), parsed.get("website")) or ""
+        self.website: str = _first(parsed.get("website_url"), parsed.get("website"), parsed.get("github")) or ""
+        # Text shown for the clickable links (the URL itself when empty).
+        self.linkedin_label: str = parsed.get("linkedin_label") or ""
+        self.website_label: str = _first(parsed.get("github_label"), parsed.get("website_label")) or ""
 
         # Per-application AI customizations (applied suggestions)
         customizations: dict[str, Any] = {}
@@ -376,6 +384,8 @@ class _ResumeData:
         self.phone = d.get("phone") or ""
         self.linkedin = d.get("linkedin") or ""
         self.website = d.get("github") or d.get("website") or ""
+        self.linkedin_label = d.get("linkedin_label") or ""
+        self.website_label = d.get("github_label") or d.get("website_label") or ""
         skills = [{"name": s, "level": None} for s in skills_of(d)]
         self.skills = [s for s in skills if self.matches_jd(s["name"])] + [s for s in skills if not self.matches_jd(s["name"])]
         self.experiences = sorted(items(d, "experience"), key=_sort_key, reverse=True)
@@ -430,7 +440,21 @@ class _ResumeData:
         return any(k in n or (len(k) > 3 and n in k) for k in self.jd_keywords)
 
     def contact_parts(self) -> list[str]:
-        return [p for p in (self.email, self.phone, self.location, self.linkedin, self.website) if p]
+        return [t for t, _ in self.contact_items()]
+
+    def contact_items(self) -> list[tuple[str, str | None]]:
+        """(text, link) for the contact line. Email gets mailto:, profile URLs become clickable links."""
+        from app.services.resume_editor.sections import safe_href
+        out: list[tuple[str, str | None]] = []
+        if self.email:
+            out.append((self.email, f"mailto:{self.email}" if "@" in self.email and " " not in self.email else None))
+        out += [(v, None) for v in (self.phone, self.location) if v]
+        for value, label in ((self.linkedin, self.linkedin_label), (self.website, self.website_label)):
+            if not value:
+                continue
+            href = safe_href(value)
+            out.append(((label or _pretty_url(value)) if href else (label or value), href))
+        return out
 
 
 # ── designs ────────────────────────────────────────────────────────────────
@@ -661,9 +685,10 @@ def _build_pdf(data: _ResumeData, template: ResolvedTemplate) -> bytes:
     header_flow.append(Paragraph(_x(name.upper() if d.name_upper else name), st["name"]))
     if data.headline:
         header_flow.append(Paragraph(_x(data.headline), st["headline"]))
-    contact = data.contact_parts()
+    contact = data.contact_items()
     if contact:
-        header_flow.append(Paragraph(_x(d.contact_sep.join(contact)), st["contact"]))
+        bits = [f'<link href="{_x(href)}"><u>{_x(text)}</u></link>' if href else _x(text) for text, href in contact]
+        header_flow.append(Paragraph(_x(d.contact_sep).join(bits), st["contact"]))
 
     page_w, page_h = letter
     m_t, m_b, m_l, m_r = d.margins
@@ -826,6 +851,34 @@ def _build_docx(data: _ResumeData, template: ResolvedTemplate) -> bytes:
     doc.core_properties.title = f"{data.full_name or 'Resume'} — Resume"
     doc.core_properties.author = data.full_name or ""
 
+    def hyperlink(p, url, text, *, color=None, size=None):
+        """A real, clickable Word hyperlink (python-docx has no public API for it)."""
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        from docx.oxml import OxmlElement
+        r_id = p.part.relate_to(url, RT.HYPERLINK, is_external=True)
+        h = OxmlElement("w:hyperlink")
+        h.set(qn("r:id"), r_id)
+        r = OxmlElement("w:r")
+        rpr = OxmlElement("w:rPr")
+        if color is not None:
+            c = OxmlElement("w:color")
+            c.set(qn("w:val"), str(color))
+            rpr.append(c)
+        if size is not None:
+            sz = OxmlElement("w:sz")
+            sz.set(qn("w:val"), str(int(round(size * 2))))
+            rpr.append(sz)
+        u = OxmlElement("w:u")
+        u.set(qn("w:val"), "single")
+        rpr.append(u)
+        r.append(rpr)
+        t = OxmlElement("w:t")
+        t.text = text
+        t.set(qn("xml:space"), "preserve")
+        r.append(t)
+        h.append(r)
+        p._p.append(h)
+
     def run(p, text, *, bold=False, italic=False, color=None, size=None, spacing=None):
         r = p.add_run(text)
         r.bold, r.italic = bold, italic
@@ -908,10 +961,17 @@ def _build_docx(data: _ResumeData, template: ResolvedTemplate) -> bytes:
             run(p, data.headline, italic=d.headline_italic, bold=not d.serif,
                 color=BAND_SUB if band else (ACCENT if d.family == "modern" else MUTED), size=bs + 1)
             lines.append(p)
-        contact = data.contact_parts()
+        contact = data.contact_items()
         if contact:
             p = para(align=align, before=3)
-            run(p, d.contact_sep.join(contact), color=BAND_SUB if band else MUTED, size=bs - 0.5)
+            colour = BAND_SUB if band else MUTED
+            for i, (text, href) in enumerate(contact):
+                if i:
+                    run(p, d.contact_sep, color=colour, size=bs - 0.5)
+                if href:
+                    hyperlink(p, href, text, color=colour, size=bs - 0.5)
+                else:
+                    run(p, text, color=colour, size=bs - 0.5)
             lines.append(p)
         if band:
             for i, p in enumerate(lines):

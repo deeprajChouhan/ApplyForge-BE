@@ -129,9 +129,52 @@ def test_ai_edit_uses_this_job_and_is_scoped(client, monkeypatch):
                       json={"section": "experience", "index": 0, "presets": ["jd", "ats"], "application_id": a2})
     assert res.status_code == 200, res.text
     assert res.json()["status"] == "proposal"
-    assert "Senior AI Engineer at Srotas" in llm.prompts[0] and "DO NOT CLAIM" in llm.prompts[0]
+    assert "Senior AI Engineer at Srotas" in llm.prompts[0] and "Job terms the resume doesn't show yet" in llm.prompts[0]
 
     other = auth_headers(client, email="x@example.com")
     assert client.get(f"/api/v1/applications/{a1}/resume", headers=other).status_code == 404
     assert client.post(f"/api/v1/applications/{a1}/resume/edits", headers=other,
                        json={"section": "summary", "fields": {"summary": "x"}}).status_code == 404
+
+
+def test_profile_links_are_clickable_in_exports(client):
+    import io
+    import zipfile
+    from app.services.export.resume_exporter import _ResumeData
+    from app.services.resume_editor.sections import EditError, normalize_url
+
+    assert normalize_url("linkedin.com/in/dee") == "https://linkedin.com/in/dee"
+    assert normalize_url("LinkedIn") == "LinkedIn"           # plain text stays text
+    try:
+        normalize_url("javascript:alert(1)")
+        raise AssertionError("expected EditError")
+    except EditError:
+        pass
+
+    headers, uid, pid, a1, _ = _seed(client)
+    r = client.post(f"/api/v1/applications/{a1}/resume/edits", headers=headers, json={
+        "section": "header",
+        "fields": {"linkedin": "linkedin.com/in/dee", "linkedin_label": "LinkedIn",
+                   "github": "https://github.com/dee", "github_label": "GitHub"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["resume"]["linkedin"] == "https://linkedin.com/in/dee"
+    bad = client.post(f"/api/v1/applications/{a1}/resume/edits", headers=headers,
+                      json={"section": "header", "fields": {"github": "javascript:alert(1)"}})
+    assert bad.status_code == 422
+
+    db = TestingSessionLocal()
+    try:
+        data = _ResumeData(db, uid, "app@example.com", a1)
+        items = data.contact_items()
+        assert ("LinkedIn", "https://linkedin.com/in/dee") in items and ("GitHub", "https://github.com/dee") in items
+    finally:
+        db.close()
+
+    pdf = client.get(f"/api/v1/applications/{a1}/export/pdf", headers=headers)
+    assert pdf.status_code == 200, pdf.text[:200]
+    assert b"https://linkedin.com/in/dee" in pdf.content and b"/URI" in pdf.content   # a real PDF link annotation
+    docx = client.get(f"/api/v1/applications/{a1}/export/docx", headers=headers)
+    assert docx.status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(docx.content))
+    assert "https://github.com/dee" in z.read("word/_rels/document.xml.rels").decode()
+    assert "<w:hyperlink" in z.read("word/document.xml").decode()
