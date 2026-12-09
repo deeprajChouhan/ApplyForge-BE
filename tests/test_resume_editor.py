@@ -271,3 +271,28 @@ def test_double_bullets_are_stripped():
     from app.services.resume_tailoring.terms import split_bullets
     assert split_bullets("• • Redesigned workflows") == ["Redesigned workflows"]
     assert _bullets("• Redesigned web workflows. Improved reporting.") == ["Redesigned web workflows.", "Improved reporting."]
+
+
+def test_tolerates_the_shapes_models_actually_return():
+    shapes = [
+        {"project": {"bullets": [{"text": "Built an AI job platform with FastAPI and Next.js", "refs": ["P1"]}]}},
+        {"bullets": "• Built an AI job platform with FastAPI and Next.js\n• Added vector search with embeddings"},
+        {"lines": ["Built an AI job platform with FastAPI and Next.js"]},
+        {"rewrite": {"bullets": [{"bullet": "Built an AI job platform with FastAPI and Next.js"}]}},
+        {"description": "Built an AI job platform with FastAPI and Next.js"},
+    ]
+    for shape in shapes:
+        out = ResumeSectionEditor(ScriptedLLM(shape)).run(RD, RAW, EditRequest(section="project", index=0))
+        assert out["status"] == "proposal", (shape, out)
+        assert out["after"]["bullets"][0]["text"].startswith("Built an AI job platform")
+    out = ResumeSectionEditor(ScriptedLLM({"summary": {"text": "AI engineer shipping RAG products."}})).run(
+        RD, RAW, EditRequest(section="summary"))
+    assert out["status"] == "proposal" and out["fields"]["summary"] == "AI engineer shipping RAG products."
+
+
+def test_retries_once_when_the_shape_is_wrong():
+    llm = ScriptedLLM({"questions": [{"question": "What did you build?"}]},
+                      {"bullets": [{"text": "Built an AI job platform with FastAPI", "refs": ["P1"]}]})
+    out = ResumeSectionEditor(llm).run(RD, RAW, EditRequest(section="project", index=0))
+    assert out["status"] == "proposal" and len(llm.prompts) == 2
+    assert "OUTPUT FORMAT" in llm.prompts[0]

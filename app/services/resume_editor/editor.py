@@ -78,11 +78,13 @@ SYSTEM = (
     "  • Write the number of bullets asked for. Do not return questions instead of a rewrite.\n"
     "  • refs is ALWAYS a JSON array of strings, e.g. [\"E2.1\", \"A1\"]; use [] for a line with no evidence.\n\n"
     f"{XYZ_BULLET_RULES}\n"
-    "Return ONLY one JSON object:\n"
-    '  experience / project: {"bullets": [{"text": "...", "refs": ["E1.1"]}], '
-    '"technologies": "comma list (projects only) or null", "note": "one short line on what changed"}\n'
-    '  summary / headline:   {"text": "...", "refs": ["SUMMARY", "E1.2"], "note": "..."}'
+    "Return ONLY the JSON object shown under OUTPUT FORMAT in the request — no wrapper keys, no markdown."
 )
+
+BULLETS_FORMAT = ('{"bullets": [{"text": "...", "refs": ["E1.1"]}, {"text": "...", "refs": []}], '
+                  '"technologies": "comma list (projects only) or null", "note": "one short line on what changed"}')
+TEXT_FORMAT = '{"text": "...", "refs": ["SUMMARY"], "note": "one short line on what changed"}'
+
 
 
 # ── inputs ───────────────────────────────────────────────────────────────────
@@ -241,6 +243,8 @@ class ResumeSectionEditor:
         lines += ["", "=== CANDIDATE RESUME (with refs) ===", src.for_prompt()]
         if src.raw_text:
             lines += ["", "=== RAW RESUME TEXT [RAW] ===", src.raw_text[:6000]]
+        lines += ["", "=== OUTPUT FORMAT (return exactly this shape) ===",
+                  BULLETS_FORMAT if "bullets" in current else TEXT_FORMAT]
         ans = [a for a in req.answers if _s(a.get("answer"))]
         if ans:
             lines += ["", "=== CANDIDATE'S ANSWERS ==="]
@@ -278,9 +282,18 @@ class ResumeSectionEditor:
             return {"status": "questions", "message": "Tell us about the project and AI will write it up.",
                     "questions": NEW_PROJECT_QUESTIONS}
 
-        draft = self._llm(self.build_prompt(src, req, ref, label, current))
+        prompt = self.build_prompt(src, req, ref, label, current)
+        draft = self._llm(prompt)
         if not draft:
             return {"status": "error", "message": "AI editing is unavailable right now. Try again in a minute, or edit by hand."}
+        want_bullets = "bullets" in current
+        if not (extract_bullets(draft) if want_bullets else extract_text(draft)[0]):
+            # Wrong shape (e.g. wrapped in {"project": {...}}): ask once more, strictly.
+            logger.info("resume_editor_bad_shape", section=req.section, keys=sorted(draft.keys())[:10])
+            retry = self._llm(prompt + "\n\nYour last reply was not in the required shape. Reply with ONLY: "
+                              + (BULLETS_FORMAT if want_bullets else TEXT_FORMAT))
+            if retry:
+                draft = retry
 
         def label_of(r: str) -> str:
             if r == "RAW":
@@ -317,14 +330,14 @@ class ResumeSectionEditor:
                     "verified": not checks, "checks": checks}
 
         result: dict[str, Any] = {"status": "proposal", "section": req.section, "index": req.index,
-                                  "label": label, "before": current, "note": _s(draft.get("note"))[:200]}
+                                  "label": label, "before": current, "note": _s(_find(draft, ("note", "notes", "summary_of_changes")))[:200]}
         unverified_tech: list[str] = []
 
         if "bullets" in current:
             lines: list[dict] = []
             seen: set[str] = set()
-            for b in draft.get("bullets") if isinstance(draft.get("bullets"), list) else []:
-                text, refs = (b.get("text"), b.get("refs")) if isinstance(b, dict) else (b, [])
+            for b in extract_bullets(draft):
+                text, refs = (_line_text(b), b.get("refs") or b.get("ref") or b.get("sources")) if isinstance(b, dict) else (b, [])
                 line = review(text, refs, MAX_LINE_CHARS)
                 if line and norm(line["text"]) not in seen:
                     seen.add(norm(line["text"]))
@@ -335,7 +348,9 @@ class ResumeSectionEditor:
                 return {"status": "error", "message": "AI didn't return a rewrite. Try again, or edit by hand."}
             tech = current.get("technologies")
             if req.section == "project":
-                proposed = [t.strip() for t in _s(draft.get("technologies")).split(",") if t.strip()]
+                tv = _find(draft, ("technologies", "tech", "stack", "tools"))
+                tv = ", ".join(map(str, tv)) if isinstance(tv, list) else _s(tv)
+                proposed = [t.strip() for t in tv.split(",") if t.strip() and t.strip().lower() not in ("null", "none")]
                 if proposed:
                     unverified_tech = [t for t in proposed if not _on(corpus, t)]
                     tech = ", ".join(dict.fromkeys(proposed))
@@ -353,7 +368,8 @@ class ResumeSectionEditor:
             to_review = sum(1 for b in lines if not b["verified"])
         else:
             limit = HEADLINE_MAX if req.section == "header" else SUMMARY_MAX
-            line = review(draft.get("text"), draft.get("refs"), limit)
+            text, refs = extract_text(draft)
+            line = review(text, refs, limit)
             if not line:
                 return {"status": "error", "message": "AI didn't return a rewrite. Try again, or edit by hand."}
             result["after"] = {"text": line["text"], "refs": line["refs"], "verified": line["verified"], "checks": line["checks"]}
@@ -369,6 +385,50 @@ class ResumeSectionEditor:
         result["flags"] = _hallucination_flags(kept_text, corpus)
         result["editor_version"] = EDITOR_VERSION
         return result
+
+
+_LIST_KEYS = ("bullets", "lines", "bullet_points", "points", "items", "description", "rewrite", "rewritten")
+_TEXT_KEYS = ("text", "headline", "summary", "rewrite", "rewritten", "content", "value")
+_WRAPPERS = ("experience", "project", "summary", "headline", "result", "output", "rewrite", "rewritten",
+             "data", "section", "response")
+
+
+def _find(d: Any, keys: tuple[str, ...], depth: int = 0) -> Any:
+    """First value under any of `keys`, looking one or two levels into wrapper objects."""
+    if not isinstance(d, dict) or depth > 2:
+        return None
+    for k in keys:
+        if d.get(k) not in (None, "", []) and not isinstance(d.get(k), dict):
+            return d[k]
+    for w in _WRAPPERS:
+        if isinstance(d.get(w), dict):
+            v = _find(d[w], keys, depth + 1)
+            if v not in (None, "", []):
+                return v
+    return None
+
+
+def _line_text(b: dict) -> str:
+    return _s(b.get("text") or b.get("bullet") or b.get("line") or b.get("content") or "")
+
+
+def extract_bullets(draft: dict) -> list:
+    """Bullets however the model shaped them: a list of objects or strings, or one multi-line string."""
+    v = _find(draft, _LIST_KEYS)
+    if isinstance(v, str):
+        return split_bullets(v)
+    if isinstance(v, list):
+        return [x for x in v if (isinstance(x, dict) and _line_text(x)) or (isinstance(x, str) and x.strip())]
+    return []
+
+
+def extract_text(draft: dict) -> tuple[str, Any]:
+    v = _find(draft, _TEXT_KEYS)
+    if isinstance(v, dict):
+        return _line_text(v), v.get("refs")
+    if isinstance(v, list):
+        v = " ".join(_line_text(x) if isinstance(x, dict) else str(x) for x in v)
+    return _s(v), _find(draft, ("refs", "sources"))
 
 
 def _cut(text: str, limit: int) -> str:
