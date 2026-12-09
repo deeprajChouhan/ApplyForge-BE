@@ -164,6 +164,13 @@ class ResumeTailoringService:
         row.tailored_json = json.dumps(result.tailored, ensure_ascii=False)
         row.report_json = json.dumps(result.report, ensure_ascii=False, default=str)
         row.updated_at = datetime.utcnow()
+        # Edited for this job? Write the tailoring into that resume (it was the source).
+        from app.services.resume_editor.app_resume import bake_overlay, get_snapshot
+        snap = get_snapshot(self.db, self.user_id, application_id)
+        if snap is not None:
+            snap.structured_json = json.dumps(bake_overlay(_loads(snap.structured_json), result.tailored),
+                                              ensure_ascii=False)
+            snap.updated_at = datetime.utcnow()
         self.db.commit()
         self.db.refresh(row)
         self.db.refresh(doc)

@@ -178,8 +178,12 @@ class ResumeEditEvent(Base, TimestampMixin):
     __tablename__ = "resume_edit_events"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    parsed_resume_id: Mapped[int] = mapped_column(
-        ForeignKey("parsed_resume_data.id", ondelete="CASCADE"), index=True
+    # Exactly one of these is set: an edit to a library resume, or to one application's resume.
+    parsed_resume_id: Mapped[int | None] = mapped_column(
+        ForeignKey("parsed_resume_data.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    application_id: Mapped[int | None] = mapped_column(
+        ForeignKey("job_applications.id", ondelete="CASCADE"), nullable=True, index=True
     )
     section: Mapped[str] = mapped_column(String(30))
     item_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -382,6 +386,34 @@ class ApplicationCustomization(Base, TimestampMixin):
         ForeignKey("job_applications.id", ondelete="CASCADE"), unique=True, index=True
     )
     customizations_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class ApplicationResume(Base, TimestampMixin):
+    """
+    The resume for ONE application after the user edited it on the application
+    page. Created on the first edit as a snapshot of what that application showed
+    (base resume + applied suggestions + tailoring), then edited in place.
+
+    While it exists it is the resume for that application: preview, PDF/DOCX,
+    Priority Score, tailoring source and Coach all read it, and the
+    customizations / tailoring overlays are baked into it instead of layered on
+    top. Deleting it ("Reset") goes back to the base resume. The user's library
+    resumes and other applications are never touched.
+
+    structured_json — same shape as ParsedResumeData.structured_json
+    answers_text    — facts the user typed for the AI editor (evidence for RAG
+                      grounding and the hallucination check)
+    """
+    __tablename__ = "application_resumes"
+    __table_args__ = (UniqueConstraint("application_id", name="uq_application_resume_app"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    application_id: Mapped[int] = mapped_column(ForeignKey("job_applications.id", ondelete="CASCADE"), index=True)
+    base_parse_id: Mapped[int | None] = mapped_column(
+        ForeignKey("parsed_resume_data.id", ondelete="SET NULL"), nullable=True
+    )
+    structured_json: Mapped[str] = mapped_column(Text)
+    answers_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ApplicationTailoring(Base, TimestampMixin):

@@ -198,6 +198,17 @@ class ApplicationService:
         """
         from app.models.models import ParsedResumeData
 
+        # Edited for this job? That resume is the one to write from.
+        if app is not None:
+            from app.services.resume_editor.app_resume import effective_resume, get_snapshot
+            if get_snapshot(self.db, self.user_id, app.id) is not None:
+                from app.services.resume_editor.editor import build_source
+                rd_e, _, _ = effective_resume(self.db, self.user_id, app)
+                src = build_source(rd_e)
+                contact = [f"Name: {src.name or 'Not provided'}"] + [f"Contact: {c}" for c in src.contact]
+                return ("=== CONTACT INFORMATION ===\n" + "\n".join(contact)
+                        + "\n\n=== RESUME (edited for this job) ===\n" + src.for_prompt())
+
         user    = self.db.query(User).filter_by(id=self.user_id).first()
         profile = self.db.query(UserProfile).filter_by(user_id=self.user_id).first()
         exps    = self.db.query(WorkExperience).filter_by(user_id=self.user_id).order_by(WorkExperience.start_date.desc()).all()
@@ -444,13 +455,25 @@ class ApplicationService:
             )
 
         jd_analysis    = json.loads(app.jd_analysis_json)
-        profile_skills = self._get_profile_skills()
 
-        work_experiences = self.db.query(WorkExperience).filter_by(user_id=self.user_id).order_by(WorkExperience.start_date.desc()).all()
-        educations       = self.db.query(Education).filter_by(user_id=self.user_id).all()
+        # Score the resume this application actually sends: its edited resume, or the
+        # base resume + applied suggestions + tailoring (when switched on). Falls back
+        # to the profile tables only when there is no resume content at all.
+        from app.services.resume_editor.app_resume import effective_resume, score_inputs
+        try:
+            eff, _, _ = effective_resume(self.db, self.user_id, app)
+            eff_skills, eff_exps, eff_edus = score_inputs(eff)
+        except Exception:  # never block scoring on the resume merge
+            eff_skills, eff_exps, eff_edus = [], [], []
+        use_effective = bool(eff_skills or eff_exps)
+
+        profile_skills = eff_skills if use_effective else self._get_profile_skills()
+        work_experiences = eff_exps if use_effective else self.db.query(WorkExperience).filter_by(user_id=self.user_id).order_by(WorkExperience.start_date.desc()).all()
+        educations       = (eff_edus or self.db.query(Education).filter_by(user_id=self.user_id).all()) if use_effective else self.db.query(Education).filter_by(user_id=self.user_id).all()
 
         # ── Merge per-application AI suggestion overrides before scoring ──────
-        customizations = self._load_customizations(app_id)
+        # (already inside the effective resume; kept for the profile-table fallback)
+        customizations = {} if use_effective else self._load_customizations(app_id)
         exp_overrides  = customizations.get("experiences_update", {})
         extra_skills   = customizations.get("skills_add", [])
         extra_projects = customizations.get("projects_add", [])

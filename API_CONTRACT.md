@@ -542,6 +542,30 @@ Coverage is weighted (required 3, keyword 2, preferred 1) and counts only **exac
 (word-boundary, hyphen/space and plural tolerant) — what a literal ATS keyword filter sees.
 `is_stale` is true when the selected resume, the JD text, or the applied suggestions changed after tailoring.
 
+### Per-application resume — `/applications/{app_id}/resume…` *(new 2026-12-09)*
+Protected, `applications` feature (`ai-edit` also needs `jd_analyze`). Edits change ONE application's resume.
+
+The first save freezes what the application currently shows (base resume + applied suggestions + tailoring
+overlay) into `application_resumes` and applies the edit. While that row exists it is the resume for that
+application: the preview, PDF/DOCX export, Priority Score, tailoring source (Regenerate builds on it and writes the
+new tailoring into it), Coach evidence and cover-letter/outreach generation all read it. Applied suggestions are
+written into it too. Library resumes and other applications are never touched.
+
+**Priority Score now scores the resume the application sends** (edited copy, or base + suggestions + tailoring
+when switched on), not the profile tables, falling back to them only when there's no resume content.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/applications/{app_id}/resume` | `{ application_id, edited, resume: <structured_json shape>, updated_at }` |
+| POST | `/applications/{app_id}/resume/ai-edit` | Body as `/profile/resume/parsed/{id}/ai-edit`; `application_id` is ignored (always this job). Same response shapes. |
+| POST | `/applications/{app_id}/resume/edits` | Body as library edits. → `{ application_id, edited: true, created, resume, score: { fit_score, competition_score, priority_score, … } \| null }` — rescored and persisted. |
+| DELETE | `/applications/{app_id}/resume/edits` | Reset to the base resume → `{ application_id, edited: false, resume, score }` |
+| GET | `/applications/{app_id}/resume/edits` | Edit history for this application (`action` may also be `reset`). |
+| GET | `/applications/{app_id}/resume/skill-advice` | Same shape as library advice, judged against this job only. |
+
+`index` values refer to positions in `resume.work_experience / projects / education / certifications` as returned
+by `GET …/resume`. Another user's application → 404.
+
 ### `PATCH /applications/{app_id}/documents/{doc_type}` *(documented 2026-11-23; live before that)*
 Protected (feature `applications`). Saves a manual edit to the current document **in place**: no version
 bump, so it overwrites the highest non-deleted version. (Chat's `apply-edit` creates a new version instead.)

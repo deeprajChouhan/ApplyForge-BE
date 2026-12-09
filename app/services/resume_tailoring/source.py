@@ -178,6 +178,16 @@ def load_customizations(db: Session, user_id: int, app_id: int) -> tuple[dict, A
 
 
 def load_source_resume(db: Session, user_id: int, app: JobApplication) -> SourceResume:
+    # A resume the user edited for this application is the source: Regenerate
+    # builds on their edits, and their typed answers count as evidence.
+    from app.services.resume_editor.app_resume import effective_resume, get_snapshot
+    if get_snapshot(db, user_id, app.id) is not None:
+        from app.services.resume_editor.editor import build_source
+        rd, raw, _ = effective_resume(db, user_id, app)
+        base = resolve_parsed_resume(db, user_id, app)
+        return build_source(rd, raw, parse_id=base.id if base else None,
+                            confidence=float(base.confidence_score) if base and base.confidence_score is not None else None)
+
     parsed_row = resolve_parsed_resume(db, user_id, app)
     rd: dict = {}
     if parsed_row and parsed_row.structured_json:

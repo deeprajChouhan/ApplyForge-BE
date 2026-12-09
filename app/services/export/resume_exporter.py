@@ -352,10 +352,36 @@ class _ResumeData:
                 certs.append(c)
         self.certifications = certs
 
+        # A resume the user edited for this application replaces all of the above:
+        # suggestions and tailoring are already baked into it.
+        if app is not None:
+            from app.services.resume_editor.app_resume import get_snapshot
+            snap = get_snapshot(db, user_id, app.id)
+            if snap is not None:
+                self._load_snapshot(json.loads(snap.structured_json or "{}"), user_email)
+                return
+
         # Evidence-mapped ATS tailoring (application_tailorings) — applied last so
         # the export matches the preview exactly. Skipped when switched off.
         if app is not None:
             self._apply_tailoring(db, user_id, app.id)
+
+    def _load_snapshot(self, d: dict, user_email: str) -> None:
+        from app.services.resume_editor.sections import items, skills_of
+        self.full_name = d.get("full_name") or ""
+        self.headline = d.get("headline") or ""
+        self.summary = d.get("summary") or ""
+        self.location = d.get("location") or ""
+        self.email = d.get("email") or user_email or ""
+        self.phone = d.get("phone") or ""
+        self.linkedin = d.get("linkedin") or ""
+        self.website = d.get("github") or d.get("website") or ""
+        skills = [{"name": s, "level": None} for s in skills_of(d)]
+        self.skills = [s for s in skills if self.matches_jd(s["name"])] + [s for s in skills if not self.matches_jd(s["name"])]
+        self.experiences = sorted(items(d, "experience"), key=_sort_key, reverse=True)
+        self.educations = sorted(items(d, "education"), key=_sort_key, reverse=True)
+        self.projects = items(d, "project")
+        self.certifications = items(d, "certification")
 
     def _apply_tailoring(self, db: Session, user_id: int, app_id: int) -> None:
         row = (

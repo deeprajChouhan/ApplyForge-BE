@@ -392,6 +392,20 @@ At most 6 missing_skill/gap suggestions, plus one bullet_point suggestion per wo
             data["applied_suggestions"].append(suggestion.model_dump())
 
         customization.customizations_json = json.dumps(data)
+
+        # Edited for this job? The edited resume is what's shown, so apply it there too.
+        from app.services.resume_editor.app_resume import bake_customization, get_snapshot
+        snap = get_snapshot(self.db, self.user_id, app_id)
+        if snap is not None:
+            payload = dict(suggestion.payload or {})
+            if suggestion.section == "experiences" and suggestion.target_id is not None:
+                payload = data["experiences_update"].get(str(suggestion.target_id), payload)
+            try:
+                current = json.loads(snap.structured_json or "{}")
+            except json.JSONDecodeError:
+                current = {}
+            snap.structured_json = json.dumps(
+                bake_customization(current, suggestion.section, suggestion.action, payload), ensure_ascii=False)
         self.db.commit()
 
         logger.info(
