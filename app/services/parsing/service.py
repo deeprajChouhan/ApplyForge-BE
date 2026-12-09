@@ -117,7 +117,10 @@ class ResumeParsingService:
             '    {"name": "string", "issuer": "string or null", "issue_date": "YYYY-MM or null"}\n'
             "  ]\n"
             "}\n"
-            "Extract every skill mentioned anywhere in the resume. Do not omit anything."
+            "Extract every skill mentioned anywhere in the resume. Do not omit anything.\n"
+            "Dates: copy only what the resume states; never invent a start or end date. "
+            "For education, a single year next to a degree is the completion year: put it in "
+            "end_date and leave start_date null. Only use \"Present\" when the resume says so."
         )
         user_prompt = f"Parse this resume:\n\n{raw_text}"
 

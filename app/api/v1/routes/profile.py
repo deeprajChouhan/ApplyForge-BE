@@ -196,17 +196,8 @@ def resume_history(user: User = Depends(get_current_user), db: Session = Depends
         .limit(10)
         .all()
     )
-    return [
-        {
-            "parse_id": row.id,
-            "file_id": row.uploaded_file_id,
-            "filename": filename,
-            "confidence_score": row.confidence_score,
-            "parsed_at": row.created_at.isoformat(),
-            "structured_data": json.loads(row.structured_json),
-        }
-        for row, filename in rows
-    ]
+    from app.services.resume_editor.service import history_item
+    return [history_item(row, filename) for row, filename in rows]
 
 
 @router.post("/resume/upload", dependencies=[_need_resume])

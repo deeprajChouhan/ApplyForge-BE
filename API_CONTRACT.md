@@ -224,6 +224,70 @@ Response 200:
 }
 ```
 
+### Resume editor — `/profile/resume/parsed/{parse_id}/…` *(new 2026-12-09)*
+Protected, `resume` feature. Every query is filtered by `user_id`; another user's `parse_id` → 404.
+
+`GET /profile/resume/history` items now also carry `source_parse_id` (set on an Edited version: the upload it
+was copied from) and `edited_at`.
+
+**Saving never changes an upload.** The first edit to an original creates one Edited version
+(`ParsedResumeData` row with `source_parse_id`); later edits to the original or the copy update that copy.
+The copy is the newest resume, so applications without a pinned resume use it, and the extension default moves
+to it if it pointed at the original. Answers given to the AI are appended to the copy's `raw_text` and the
+per-resume RAG index is rebuilt, so tailoring and the hallucination check treat them as evidence.
+
+Sections: `header` (full_name, headline, email, phone, location, linkedin, github) · `summary` · `skills` ·
+`experience[index]` (role, company, location, start_date, end_date, description) · `project[index]` (name,
+technologies, description) · `education[index]` · `certification[index]`. AI may rewrite only `summary`,
+`header.headline`, `experience` bullets and `project` bullets/technologies; names, contacts, employers, titles,
+dates, degrees and certificates are manual-only.
+
+#### `POST /profile/resume/parsed/{parse_id}/ai-edit` (LLM, metered; saves nothing)
+```json
+{ "section": "project", "index": 0, "field": null, "instruction": "make it punchier",
+  "presets": ["densify", "numbers", "jd", "ats", "shorter", "impact"], "min_lines": 2, "max_lines": 4,
+  "application_id": 42, "answers": [{ "id": "numbers", "question": "Any figures?", "answer": "40 businesses" }] }
+```
+`index: null` with `section: "project"` = a new project (asks first, then writes only from answers).
+Response 200 is one of:
+```json
+{ "status": "proposal", "section": "project", "index": 0, "label": "Project Surfyn",
+  "before": { "bullets": ["..."], "technologies": "..." },
+  "after": { "bullets": [{ "text": "...", "refs": [{ "ref": "P1.1", "label": "Project Surfyn · bullet 1" }] }], "technologies": "..." },
+  "fields": { "description": "• ...\n• ...", "technologies": "..." },
+  "jd_terms_used": ["RAG"], "warnings": [{ "kind": "invented_number", "detail": "..." }],
+  "flags": [], "follow_up_questions": [{ "id": "q1", "question": "...", "why": "..." }], "note": "..." }
+{ "status": "questions", "message": "...", "questions": [{ "id": "...", "question": "...", "why": "..." }] }
+{ "status": "unsupported" | "error", "message": "..." }
+```
+Summary/headline proposals use `before/after: { "text": ... }` and `fields: { "summary" | "headline": ... }`.
+Lines citing no valid ref, using a number not in the resume/answers, or claiming a job term with no evidence are
+dropped (listed in `warnings`). 404: unknown parse, item index or `application_id`. 429: AI usage limit.
+
+#### `POST /profile/resume/parsed/{parse_id}/edits`
+```json
+{ "section": "experience", "op": "update" | "add" | "remove", "index": 0,
+  "fields": { "description": "..." }, "skills": null, "source": "manual" | "ai",
+  "instruction": "...", "answers": [] }
+```
+`skills` (full list) is used for `section: "skills"`; removed/added skills are logged for the skill tracker.
+Response 200: `{ "parse_id": 101, "created_version": true, "resume": <history item> }`. 422: invalid edit.
+
+#### `GET /profile/resume/parsed/{parse_id}/edits`
+Newest first, this resume and the upload it came from:
+`[{ "id", "section", "index", "action", "source", "instruction", "before", "after", "created_at" }]`.
+
+#### `GET /profile/resume/parsed/{parse_id}/skill-advice` (no LLM)
+```json
+{ "jobs_considered": 30,
+  "skills": [{ "name": "Python", "verdict": "keep" | "keep_backed" | "consider_removing" | "unknown",
+               "jobs": 18, "shown_in_work": true, "reason": "..." }],
+  "removed": [{ "name": "Redis", "jobs": 8, "verdict": "restore" | "fine", "reason": "..." }],
+  "add": [{ "term": "RAG", "jobs": 12, "evidence": { "ref": "P1", "label": "...", "quote": "..." }, "reason": "..." }],
+  "upgrade": [{ "term": "Kubernetes", "jobs": 9, "reason": "..." }],
+  "summary": { "keep": 12, "consider_removing": 3, "restore": 1 } }
+```
+
 ### `POST /profile/knowledge/rebuild`
 Protected.
 

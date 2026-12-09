@@ -20,10 +20,12 @@ from app.api.v1.routes import email as email_routes
 from app.api.v1.routes import email_admin
 from app.api.v1.routes import admin_auto_apply
 from app.api.v1.routes import linkedin_profile
+from app.api.v1.routes import resume_editor
 from app.recruiter.api.router import recruiter_router
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
+api_router.include_router(resume_editor.router)
 api_router.include_router(profile.router)
 api_router.include_router(knowledge.router)
 api_router.include_router(applications.router)

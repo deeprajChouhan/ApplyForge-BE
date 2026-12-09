@@ -162,6 +162,34 @@ class ParsedResumeData(Base, TimestampMixin):
     confidence_score: Mapped[float] = mapped_column(Float)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Set on an "Edited" version made in the resume editor: the upload it was
+    # copied from (the original is never changed). NULL = an original parse.
+    source_parse_id: Mapped[int | None] = mapped_column(
+        ForeignKey("parsed_resume_data.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ResumeEditEvent(Base, TimestampMixin):
+    """Append-only log of edits made to a resume in the editor (manual or AI).
+
+    Powers edit history and the skill tracker ("you removed X; 8 saved jobs ask for it").
+    """
+    __tablename__ = "resume_edit_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    parsed_resume_id: Mapped[int] = mapped_column(
+        ForeignKey("parsed_resume_data.id", ondelete="CASCADE"), index=True
+    )
+    section: Mapped[str] = mapped_column(String(30))
+    item_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # update | add | remove | skill_removed | skill_added
+    action: Mapped[str] = mapped_column(String(30))
+    # manual | ai
+    source: Mapped[str] = mapped_column(String(10), default="manual")
+    instruction: Mapped[str | None] = mapped_column(Text, nullable=True)
+    before_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class KnowledgeDocument(Base, TimestampMixin):

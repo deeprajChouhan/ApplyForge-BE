@@ -84,23 +84,48 @@ def _parse_date(d: Any) -> date | None:
         return None
 
 
-def _fmt_date(d: Any) -> str:
-    """Mirror of the frontend fmtMonthYear: empty → 'Present', unparseable → as-is."""
-    if d is None or d == "":
+_OPEN_END = {"present", "current", "now", "ongoing", "to date"}
+
+
+def _fmt_point(d: Any) -> str:
+    """One date for a header line. Empty → '', year-only stays year-only."""
+    if d is None:
+        return ""
+    if isinstance(d, (date, datetime)):
+        parsed = d.date() if isinstance(d, datetime) else d
+        return f"{_MONTHS[parsed.month - 1]} {parsed.year}"
+    s = str(d).strip()
+    if not s:
+        return ""
+    if s.lower() in _OPEN_END:
         return "Present"
-    if isinstance(d, str) and d.strip().lower() in {"present", "current", "now"}:
-        return "Present"
-    parsed = _parse_date(d)
+    if re.fullmatch(r"\d{4}", s):
+        return s
+    parsed = _parse_date(s)
     if parsed is None:
-        return str(d)
+        return s
     return f"{_MONTHS[parsed.month - 1]} {parsed.year}"
 
 
-def _fmt_range(start: Any, end: Any) -> str:
-    s = _fmt_date(start) if start not in (None, "") else ""
-    e = _fmt_date(end)
+def _fmt_date(d: Any) -> str:
+    """Kept for callers that want the old behaviour: empty → 'Present'."""
+    return _fmt_point(d) or "Present"
+
+
+def _fmt_range(start: Any, end: Any, open_ended: bool = True) -> str:
+    """Mirror of the frontend fmtRange().
+
+    open_ended=True (experience): missing end → 'Present'.
+    open_ended=False (education): missing end stays missing, so a lone
+    graduation year renders as '2020', never '2020 – Present'.
+    """
+    s, e = _fmt_point(start), _fmt_point(end)
+    if not e and open_ended and s:
+        e = "Present"
     if not s:
         return e
+    if not e:
+        return s
     return f"{s} – {e}"
 
 
@@ -697,7 +722,7 @@ def _build_pdf(data: _ResumeData, template: ResolvedTemplate) -> bytes:
         section_head("education")
         for e in data.educations:
             title_row(f"<b>{_x(e.get('institution'))}</b>",
-                      _fmt_range(e.get("start_date"), e.get("end_date")))
+                      _fmt_range(e.get("start_date"), e.get("end_date"), open_ended=False))
             deg = ", ".join(x for x in (e.get("degree"), e.get("field_of_study")) if x)
             if deg:
                 add(Paragraph(_x(deg), st["sub"]))
@@ -939,7 +964,7 @@ def _build_docx(data: _ResumeData, template: ResolvedTemplate) -> bytes:
         section_head("education")
         for e in data.educations:
             title_line([(e.get("institution") or "", {"bold": True, "color": INK})],
-                       _fmt_range(e.get("start_date"), e.get("end_date")))
+                       _fmt_range(e.get("start_date"), e.get("end_date"), open_ended=False))
             deg = ", ".join(x for x in (e.get("degree"), e.get("field_of_study")) if x)
             if deg:
                 p = para(after=2)
