@@ -456,10 +456,28 @@ def lookup_recruiter(db: Session, email: str) -> dict | None:
     if r is None:
         return None
     a = db.get(Agency, r.agency_id)
+    from app.recruiter.ids import encode_id
+    from app.recruiter.services.access import trial_days_left
+
     return {"recruiter_id": r.id, "full_name": r.full_name, "seat_role": _enum(r.role), "is_active": r.is_active,
-            "agency_id": a.id if a else None, "agency_name": a.name if a else None,
+            "agency_id": a.id if a else None, "agency_public_id": encode_id(a.id) if a else None,
+            "agency_name": a.name if a else None,
             "agency_plan": _enum(a.plan) if a else None, "agency_status": _enum(a.status) if a else None,
-            "subscription_status": a.subscription_status if a else None}
+            "subscription_status": a.subscription_status if a else None,
+            "trial_ends_at": a.trial_ends_at if a else None,
+            "trial_days_left": trial_days_left(a) if a else None}
+
+
+def agency_seat_emails(db: Session, agency_public_id: str) -> list[str]:
+    """Lower-cased seat emails for one agency (mailbox filter). Accepts the public GUID."""
+    from app.recruiter.ids import decode_id
+
+    try:
+        agency_id = decode_id(agency_public_id)
+    except Exception:  # noqa: BLE001 — tampered/unknown id → no matches
+        return []
+    rows = db.query(Recruiter.email).filter(Recruiter.agency_id == agency_id).all()
+    return sorted({(e or "").strip().lower() for (e,) in rows if e})
 
 
 def send_password_reset(db: Session, recruiter: Recruiter) -> None:

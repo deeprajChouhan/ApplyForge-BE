@@ -1585,6 +1585,14 @@ Body: same options plus `{ "user_ids": [1,2] }` (≤5000) or `{ "all": true }` (
 
 Also: `POST /admin/users/{id}/deactivate` now turns the user's auto-apply off as well.
 
+### `POST /recruiter/admin/agencies/{agency_id}/pilot`
+
+Operator starts or extends a time-boxed pilot. Body `{days=30 (1–90), mode: "start"|"extend", plan="pro"}`.
+`start` → `trial_ends_at = now + days`, plan set (enterprise kept); `extend` → adds days to the later of now / current end.
+Always sets `subscription_status="trialing"`, `status="active"`. No Stripe: the trial clock governs, so the agency
+locks when it ends unless it converts. 409 if the agency already has a paid Stripe subscription. Audited as
+`admin.agency.pilot_start` / `admin.agency.pilot_extend`. Returns `AgencyAdminOut`.
+
 ### `GET /recruiter/admin/billing/summary`
 Gains `trials_ending_soon` — agencies (not suspended) whose `trial_ends_at` is within the next 7 days.
 
@@ -1703,11 +1711,12 @@ unsubscribe link + RFC 8058 headers when `API_PUBLIC_URL` is set).
 | GET | `/rules/{id}/stats` | sends by status |
 | GET/POST | `/suppressions` · DELETE `/suppressions/{id}` | |
 | GET | `/mailbox/summary` | `{support: {address, unread, open}, info: {…}}` |
-| GET | `/mailbox/threads?mailbox&status=inbox|all|open|waiting|closed|spam|archived&starred&search&page` | |
+| GET | `/mailbox/threads?mailbox&status=inbox|all|open|waiting|closed|spam|archived&starred&search&label&agency&page` | `label` matches a thread label (e.g. `pilot`); `agency` = recruiter agency public GUID → threads with any of its seats (seat emails fetched from the recruiter module, then filtered — no join) |
 | GET/PATCH | `/mailbox/threads/{id}` | GET marks read; PATCH `{status, starred, unread, labels, mailbox}` (spam ⇒ sender suppressed) |
-| POST | `/mailbox/threads/{id}/reply` | `{body, cc[], close}` — sent from that mailbox with In-Reply-To/References; mirrored into the linked help-desk ticket |
-| POST | `/mailbox/compose` | `{mailbox, to, subject, body, cc[]}` |
-| GET | `/mailbox/lookup?email=` | sender context: consumer user + recruiter seat (two separate lookups) |
+| POST | `/mailbox/threads/{id}/reply` | `{body, cc[], close, attachments[]}` — sent from that mailbox with In-Reply-To/References; mirrored into the linked help-desk ticket |
+| POST | `/mailbox/compose` | `{mailbox, to, subject, body, cc[], labels[], attachments[]}` |
+| | attachments | `[{filename, content_type, content}]`, `content` base64 · ≤10 files, ≤15 MB each, ≤20 MB total, executables blocked → 422. Stored so the sent message shows downloadable attachments |
+| GET | `/mailbox/lookup?email=` | sender context: consumer user + recruiter seat (two separate lookups); recruiter adds `agency_public_id, trial_ends_at, trial_days_left` |
 | GET | `/mailbox/messages/{id}/attachments/{idx}` | download stored attachment |
 | GET/POST | `/mailbox/canned` · DELETE `/mailbox/canned/{id}` | saved replies |
 

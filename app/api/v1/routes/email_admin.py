@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
@@ -542,6 +542,8 @@ def list_threads(
     status: str | None = None,
     starred: bool | None = None,
     search: str | None = None,
+    label: str | None = Query(None, max_length=40),
+    agency: str | None = Query(None, description="Recruiter agency public id — threads with any of its seats"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -555,6 +557,17 @@ def list_threads(
         q = q.filter(OpsMailboxThread.status == status)
     if starred:
         q = q.filter(OpsMailboxThread.starred.is_(True))
+    if label:
+        # labels is a small JSON list; a quoted-substring match is portable (MySQL + SQLite).
+        q = q.filter(cast(OpsMailboxThread.labels, String).like(f'%"{label.strip().lower()}"%'))
+    if agency:
+        # Data wall: ask the recruiter module for its seat emails, then filter here — no join.
+        from app.recruiter.services.email import agency_seat_emails
+
+        emails = agency_seat_emails(db, agency)
+        if not emails:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size}
+        q = q.filter(func.lower(OpsMailboxThread.counterpart_email).in_(emails))
     if search:
         like = f"%{search.strip()}%"
         q = q.filter(or_(OpsMailboxThread.subject.ilike(like), OpsMailboxThread.counterpart_email.ilike(like),
@@ -600,10 +613,21 @@ def update_thread(thread_id: int, payload: ThreadPatch, db: Session = Depends(ge
     return _thread_out(t)
 
 
+class AttachmentIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str | None = Field(None, max_length=120)
+    content: str = Field(min_length=1, description="base64-encoded file bytes")
+
+
 class ReplyIn(BaseModel):
     body: str = Field(min_length=1, max_length=50_000)
     cc: list[str] | None = None
     close: bool = False
+    attachments: list[AttachmentIn] | None = Field(None, max_length=10)
+
+
+def _att(items: list[AttachmentIn] | None) -> list[dict] | None:
+    return [a.model_dump() for a in items] if items else None
 
 
 @router.post("/mailbox/threads/{thread_id}/reply")
@@ -611,7 +635,12 @@ def reply(thread_id: int, payload: ReplyIn, admin: User = Depends(require_admin)
     t = db.get(OpsMailboxThread, thread_id)
     if t is None:
         raise HTTPException(404, "Thread not found")
-    m = mailbox.send_outbound(db, t, admin_id=admin.id, body=payload.body, cc=payload.cc)
+    try:
+        m = mailbox.send_outbound(db, t, admin_id=admin.id, body=payload.body, cc=payload.cc,
+                                  attachments=_att(payload.attachments))
+    except mailbox.AttachmentError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
     if payload.close and m.status == "sent":
         t.status = "closed"
     db.commit()
@@ -626,14 +655,21 @@ class ComposeIn(BaseModel):
     subject: str = Field(min_length=1, max_length=300)
     body: str = Field(min_length=1, max_length=50_000)
     cc: list[str] | None = None
+    attachments: list[AttachmentIn] | None = Field(None, max_length=10)
+    labels: list[str] | None = Field(None, max_length=10)
 
 
 @router.post("/mailbox/compose", status_code=201)
 def compose(payload: ComposeIn, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     if payload.mailbox not in mailbox.mailboxes():
         raise HTTPException(422, "Unknown mailbox")
-    t = mailbox.compose(db, admin_id=admin.id, mailbox=payload.mailbox, to=payload.to, subject=payload.subject,
-                        body=payload.body, cc=payload.cc)
+    labels = sorted({x.strip().lower()[:40] for x in (payload.labels or []) if x.strip()}) or None
+    try:
+        t = mailbox.compose(db, admin_id=admin.id, mailbox=payload.mailbox, to=payload.to, subject=payload.subject,
+                            body=payload.body, cc=payload.cc, attachments=_att(payload.attachments), labels=labels)
+    except mailbox.AttachmentError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
     db.commit()
     return _thread_out(t)
 

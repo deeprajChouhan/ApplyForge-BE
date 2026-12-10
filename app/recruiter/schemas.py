@@ -72,6 +72,13 @@ class AgencyPlanUpdate(BaseModel):
     billing_model: BillingModel | None = None
 
 
+class AgencyPilotStart(BaseModel):
+    """Operator starts or extends a time-boxed pilot (trial clock, no Stripe)."""
+    days: int = Field(default=30, ge=1, le=90)
+    mode: Literal["start", "extend"] = "start"
+    plan: AgencyPlan = AgencyPlan.pro
+
+
 class AgencyStatusUpdate(BaseModel):
     """Operator lifecycle control: approve/suspend/reactivate an agency."""
     status: AgencyStatus

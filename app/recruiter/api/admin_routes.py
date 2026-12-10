@@ -19,11 +19,12 @@ from app.api.deps import require_admin
 from app.core.security import hash_password
 from app.db.session import get_db
 from app.models.models import User
-from app.recruiter.enums import PLAN_FEATURES, AgencyStatus, RecruiterSeatRole, default_seat_limit
+from app.recruiter.enums import PLAN_FEATURES, AgencyPlan, AgencyStatus, RecruiterSeatRole, default_seat_limit
 from app.recruiter.models import Agency, Recruiter
 from app.recruiter.schemas import (
     AgencyAdminOut,
     AgencyCreate,
+    AgencyPilotStart,
     AgencyPlanUpdate,
     AgencyStatusUpdate,
     BillingSummaryOut,
@@ -199,6 +200,44 @@ def approve_agency(
     log_admin_action(db, admin, "admin.agency.approve", "rec_agency", agency.id,
                      before={"status": was}, after={"status": "active"},
                      metadata={"agency": agency.name}, request=request)
+    return _agency_out(db, agency)
+
+
+@router.post("/agencies/{agency_id}/pilot", response_model=AgencyAdminOut)
+def start_pilot(
+    agency_id: int,
+    payload: AgencyPilotStart,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Start (or extend) a time-boxed pilot: plan features on, trial clock set, agency active.
+
+    Uses the existing trial machinery — `subscription_status="trialing"` with no
+    Stripe subscription means the trial_ends_at clock governs access, so the
+    agency locks automatically when the pilot ends unless it converts.
+    """
+    agency = db.get(Agency, agency_id)
+    if agency is None:
+        raise HTTPException(status_code=404, detail="Agency not found")
+    if agency.subscription_status == "active" and agency.stripe_subscription_id:
+        raise HTTPException(status_code=409, detail="This agency already has a paid subscription.")
+    before = _agency_snapshot(agency) | {"trial_ends_at": agency.trial_ends_at.isoformat() if agency.trial_ends_at else None}
+    now = datetime.utcnow()
+    if payload.mode == "extend" and agency.trial_ends_at is not None:
+        agency.trial_ends_at = max(now, agency.trial_ends_at) + timedelta(days=payload.days)
+    else:
+        agency.trial_ends_at = now + timedelta(days=payload.days)
+        if agency.plan != AgencyPlan.enterprise:
+            agency.plan = payload.plan
+    agency.subscription_status = "trialing"
+    agency.status = AgencyStatus.active
+    db.commit()
+    db.refresh(agency)
+    log_admin_action(db, admin, f"admin.agency.pilot_{payload.mode}", "rec_agency", agency.id,
+                     before=before,
+                     after=_agency_snapshot(agency) | {"trial_ends_at": agency.trial_ends_at.isoformat()},
+                     metadata={"agency": agency.name, "days": payload.days}, request=request)
     return _agency_out(db, agency)
 
 

@@ -13,6 +13,8 @@ never linked by FK.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import re
 import uuid
@@ -33,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 BLOCKED_EXT = (".exe", ".bat", ".cmd", ".com", ".scr", ".js", ".vbs", ".msi", ".jar", ".ps1", ".sh", ".dll")
+MAX_OUTBOUND_TOTAL_BYTES = 20 * 1024 * 1024  # Resend caps a message at 40 MB after base64
+MAX_OUTBOUND_FILES = 10
 _RE_PREFIX = re.compile(r"^\s*((re|fw|fwd|aw)\s*:\s*)+", re.I)
 _TICKET_TAG = re.compile(r"\[#(\d+)\]")
 
@@ -206,8 +210,57 @@ def _signature(box: str) -> str:
     return settings.email_signature_support if box == "support" else settings.email_signature_info
 
 
+class AttachmentError(ValueError):
+    """Outbound attachment rejected (type, size or encoding) — surfaced as 422."""
+
+
+def prepare_outbound_attachments(thread_id: int, files: list[dict] | None) -> tuple[list[dict], list[dict]]:
+    """Validate operator uploads → (provider payload, stored metadata).
+
+    Each file is {filename, content_type, content(base64)}. Stored to object
+    storage so the sent message shows downloadable attachments like inbound.
+    """
+    if not files:
+        return [], []
+    if len(files) > MAX_OUTBOUND_FILES:
+        raise AttachmentError(f"At most {MAX_OUTBOUND_FILES} attachments per email.")
+    from app.services.storage.service import get_storage_service
+
+    storage = get_storage_service()
+    payload: list[dict] = []
+    meta: list[dict] = []
+    total = 0
+    for f in files:
+        name = re.sub(r"[\\/\x00-\x1f]", "_", (f.get("filename") or "attachment").strip())[:200] or "attachment"
+        if name.lower().endswith(BLOCKED_EXT):
+            raise AttachmentError(f"{name}: this file type can't be sent.")
+        try:
+            data = base64.b64decode(f.get("content") or "", validate=True)
+        except (binascii.Error, ValueError):
+            raise AttachmentError(f"{name}: could not read the file.") from None
+        if not data:
+            raise AttachmentError(f"{name}: file is empty.")
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise AttachmentError(f"{name}: larger than {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB.")
+        total += len(data)
+        if total > MAX_OUTBOUND_TOTAL_BYTES:
+            raise AttachmentError(f"Attachments exceed {MAX_OUTBOUND_TOTAL_BYTES // (1024 * 1024)} MB in total.")
+        ctype = (f.get("content_type") or "application/octet-stream")[:120]
+        payload.append({"filename": name, "content": base64.b64encode(data).decode("ascii")})
+        entry = {"filename": name, "content_type": ctype, "size": len(data), "inline": False}
+        try:
+            entry["storage_key"] = storage.upload_bytes(content=data, key_prefix=f"mailbox/{thread_id}/out",
+                                                        filename=name, content_type=ctype)
+        except Exception as exc:  # noqa: BLE001 — still send; just not re-downloadable from the console
+            logger.warning("mailbox.outbound_attachment_store_failed thread=%s err=%s", thread_id, exc)
+        meta.append(entry)
+    return payload, meta
+
+
 def send_outbound(db: Session, thread: OpsMailboxThread, *, admin_id: int, body: str, to: list[str] | None = None,
-                  cc: list[str] | None = None, subject: str | None = None) -> OpsMailboxMessage:
+                  cc: list[str] | None = None, subject: str | None = None,
+                  attachments: list[dict] | None = None) -> OpsMailboxMessage:
+    att_payload, att_meta = prepare_outbound_attachments(thread.id, attachments)
     last_in = (db.query(OpsMailboxMessage).filter(OpsMailboxMessage.thread_id == thread.id)
                .order_by(OpsMailboxMessage.created_at.desc()).first())
     if subject:
@@ -230,7 +283,7 @@ def send_outbound(db: Session, thread: OpsMailboxThread, *, admin_id: int, body:
         thread_id=thread.id, direction="outbound", from_email=mailboxes().get(thread.mailbox, ""),
         from_name="ApplyForge", to=recipients, cc=cc or [], subject=rendered.subject, html=rendered.html,
         text=rendered.text, message_id=our_id, in_reply_to=headers.get("In-Reply-To"), references=refs,
-        status="queued", sent_by_admin_id=admin_id,
+        status="queued", sent_by_admin_id=admin_id, attachments=att_meta,
     )
     db.add(msg)
     db.flush()
@@ -239,6 +292,7 @@ def send_outbound(db: Session, thread: OpsMailboxThread, *, admin_id: int, body:
             from_addr=_from_for(thread.mailbox), to=recipients, cc=cc or None, subject=rendered.subject,
             html=rendered.html, text=rendered.text, headers=headers,
             tags={"scope": "ops", "mailbox": thread.mailbox}, idempotency_key=f"ops-{msg.id}",
+            attachments=att_payload or None,
         ))
         msg.status = "sent"
     except EmailSendError as exc:
@@ -261,11 +315,14 @@ def send_outbound(db: Session, thread: OpsMailboxThread, *, admin_id: int, body:
 
 
 def compose(db: Session, *, admin_id: int, mailbox: str, to: str, subject: str, body: str,
-            cc: list[str] | None = None) -> OpsMailboxThread:
+            cc: list[str] | None = None, attachments: list[dict] | None = None,
+            labels: list[str] | None = None) -> OpsMailboxThread:
     name, addr = parseaddr(to)
     thread = OpsMailboxThread(mailbox=mailbox, subject=subject[:300], counterpart_email=addr.lower(),
-                              counterpart_name=name or None, status="waiting", unread=False, message_count=0)
+                              counterpart_name=name or None, status="waiting", unread=False, message_count=0,
+                              labels=labels or None)
     db.add(thread)
     db.flush()
-    send_outbound(db, thread, admin_id=admin_id, body=body, to=[addr.lower()], cc=cc, subject=subject)
+    send_outbound(db, thread, admin_id=admin_id, body=body, to=[addr.lower()], cc=cc, subject=subject,
+                  attachments=attachments)
     return thread
